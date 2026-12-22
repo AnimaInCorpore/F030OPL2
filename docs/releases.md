@@ -33,6 +33,13 @@ external songs play without a late period (v0.2.1: 11 for Smoke on the Water,
 6 for Conga). The engine, decoder, DSP kernel and player changed; the stream
 protocol and the bank did not.
 
+Not released yet: since 2026-12-22 the source plays fast decays at their level,
+where all four releases are too loud (by 0.6 dB at decay rate 9, 15 dB at rate
+15; [measurements](speed-quality.md#fast-decays-at-their-level-2026-12-22)). The
+DSP kernel, its tables and the decoder changed, and the table upload grew by one
+block. F030MID built from that source passes the file and live gates; the
+external songs, FreeMiNT and Control-C checks were not repeated with it.
+
 ## Validation records
 
 | Record | Source and scope |

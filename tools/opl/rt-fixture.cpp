@@ -487,7 +487,7 @@ int main(int argc, char **argv) {
 	if (!out.file)
 		fail("cannot create the data image");
 	out.word(kMagic);
-	out.word(renderAhead ? 18 : 17);   // upload blocks
+	out.word(renderAhead ? 19 : 18);   // upload blocks
 
 	out.word(0); out.word(P::SC_TREMOLO_SHIFT); out.word(4);
 	out.word(4); out.word(0); out.word(channelCount); out.word(0x7fffff);
@@ -515,6 +515,9 @@ int main(int argc, char **argv) {
 	out.word(0); out.word(P::kDecayTable); out.word(64);
 	for (int i = 0; i < 64; ++i)
 		out.word(kOplDecayBlock[i]);
+	out.word(1); out.word(P::kDecayTable); out.word(64);
+	for (int i = 0; i < 64; ++i)
+		out.word(kOplDecayLead[i]);
 	out.word(0); out.word(P::kVibratoTable); out.word(8);
 	for (int i = 0; i < 8; ++i)
 		out.word((uint32)P::kVibratoOffset[i]);
@@ -604,9 +607,9 @@ int main(int argc, char **argv) {
 			bool attackZero = false, attackMax = false;
 			for (int i = 0; i < 18; ++i) {
 				const int32 *w = chip.op[i].w;
-				if (w[P::OP_STATE] == P::kDecay && w[P::OP_ENV] >= w[P::OP_SL] + (16 << 12))
+				if (w[P::OP_STATE] == P::kDecay && w[P::OP_ENV] >= w[P::OP_SL] + P::kSustainStep)
 					past = true;
-				if (w[P::OP_STATE] == P::kDecay && w[P::OP_ENV] > w[P::OP_SL] && w[P::OP_ENV] < w[P::OP_SL] + (16 << 12))
+				if (w[P::OP_STATE] == P::kDecay && w[P::OP_ENV] > w[P::OP_SL] && w[P::OP_ENV] < w[P::OP_SL] + P::kSustainStep)
 					held = true;
 				if (w[P::OP_STATE] == P::kAttack && w[P::OP_ENV] > 0 && (w[P::OP_FLAGS] & 1)) {
 					attackZero |= w[P::OP_RATE_A] == 0;

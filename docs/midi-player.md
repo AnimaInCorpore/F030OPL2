@@ -203,6 +203,11 @@ Uploaded tables and DSP/host checksums matched, with no event overflow or late
 period. See [validation records](releases.md#validation-records) for source
 commits, exact results, earlier development checks and test limitations.
 
+The current source, with [fast decays at their
+level](speed-quality.md#fast-decays-at-their-level-2026-12-22), passes
+`midi-gate` in both modes and `midi-live-gate` (2026-12-22): checksums equal, no
+late period, least slack 265 frames with render-ahead, 117 without and 271 live.
+
 The following tables retain the earlier measurements for comparison.
 
 `make check` runs the engine, file and stream-parser checks (`midi-test.cpp`:

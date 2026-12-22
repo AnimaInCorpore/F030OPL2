@@ -32,7 +32,8 @@
 ;   X external $08a0-$08ab  rhythm: the phases the drum sums are built from
 ;   X external $0900-$09ff  channel records, 8 words each
 ;   X external $0a00-$0a3f  attack factor per block, by 6-bit rate
-;   X external $0a40-$0a7f  decay step per block, by rate
+;   X external $0a40-$0a7f  decay step per block, by rate; Y holds each step's
+;                           lead from the block's start to its mean power
 ;   X external $0a80-$0a87  record offset of the vibrato delta, by LFO position
 ;   X external $0a90-$0a93  output mask to mix-ring address
 ;   X external $0b00-$0b8f  per-operator render parameters, 4 words each
@@ -121,13 +122,13 @@ OPR_PHASE       equ     0
 OPR_TRIG        equ     1
 OPR_TRIGSEEN    equ     2
 OPR_FLAGS       equ     3
-OPR_STATE       equ     4
-OPR_ENV         equ     5
-OPR_SL          equ     6
-OPR_RATE_A      equ     7
-OPR_TLKSL       equ     11
-OPR_INCBASE     equ     12
-OPR_WFBASE      equ     14
+OPR_SL          equ     4
+OPR_STATE       equ     5               ; 4 attack, 5 decay, 6 sustain, 7 release: its rate's distance from ENV
+OPR_ENV         equ     6
+OPR_TLKSL       equ     7
+OPR_INCBASE     equ     8
+OPR_WFBASE      equ     9
+OPR_RATE_A      equ     10
 OPR_GAIN        equ     15
 OPR_GAINMOD     equ     16
 OPR_GAINFB      equ     17
@@ -139,8 +140,14 @@ CHR_CONN        equ     1
 CHR_FBMUL       equ     2
 CHR_ROUTE       equ     3               ; output mask: 1 left, 2 right
 
-ENV_SNAP        equ     $1f8000         ; 0x1f8 << 12
-ENV_SILENT      equ     $1ff000
+; attenuation units << 14: full attenuation tops the word, so the accumulator
+; limiter clamps every sum of an envelope, a level and the tremolo
+ENV_OFF         equ     $7e0000         ; 0x1f8: the chip is silent from here
+ENV_SILENT      equ     $7fc000         ; 0x1ff
+STATE_ATTACK    equ     4
+STATE_DECAY     equ     5
+STATE_SUSTAIN   equ     6
+STATE_RELEASE   equ     7
 ATTACK_DONE     equ     OPL_ATTACK_DONE ; the attack ends this close to zero
 
 CMD_PING        equ     $01
@@ -187,8 +194,8 @@ fm_paused:      ds      1               ; host: freeze and silence FM, still emi
 channel_count:  ds      1               ; host: 9 or 18
 master_gain:    ds      1               ; host: fraction applied to the FM mix
 k_env_silent:   ds      1
-k_env_snap:     ds      1
-k_env_out_max:  ds      1
+k_env_off:      ds      1
+                ds      1               ; free; the host-written words below keep their places
 ob_gain_mod:    ds      1               ; the modulator's, kept across the carrier
 ob_gainmod_mod: ds      1
 ob_gainfb_mod:  ds      1
@@ -509,18 +516,20 @@ sdm_done:
         move    b10,l:(r7)
         rts
 
-; One operator: trigger, key, envelope, gains, increment. The record is
-; walked forward with postincrements; the one indexed read is the rate of
-; the current state, and the one backward step is the envelope's store.
+; One operator: trigger, key, envelope, gains, increment, at the start of a
+; block. The record is walked forward with postincrements; the one indexed read
+; is the rate, which lies as far from the envelope as the state's number says.
 ;
 ; Enters with r1 at the record's TRIG and leaves it at the next record's;
 ; r3 walks the render parameters; r5 addresses the channel's history words.
 ; block_boundary holds the pass's constants in registers: r0 = DECAY_TABLE,
-; r7 = GAIN_TABLE, n3 = RT_STRIDE, n5 = 3 (the release state),
-; y0 = $010000 (>> 7, and one sustain step), y1 = $000800 (>> 12).
-; Returns x1 = GAIN and x0 = GAINMOD; the feedback gain is the channel's to
-; derive, since only a modulator has one. The record's GAIN, GAINMOD,
-; GAINFB and INC words are not written: the render reads its parameters.
+; r7 = GAIN_TABLE, n3 = RT_STRIDE, n5 = STATE_RELEASE, y0 = $010000 (>> 7),
+; y1 = $000200 (>> 14). Returns x1 = GAIN and x0 = GAINMOD; the feedback gain is
+; the channel's to derive, since only a modulator has one. The record's GAIN,
+; GAINMOD, GAINFB and INC words are not written: the render reads its parameters.
+;
+; For a span that begins inside a block, block_boundary puts a jump to
+; op_inside over the first two instructions.
 ;
 ; An address register loaded by a move is not usable as a pointer by the
 ; next instruction, so every load of n0, n1 and n7 below has an instruction
@@ -528,37 +537,88 @@ sdm_done:
 op_boundary:
         move    x:(r1)+,a               ; TRIG
         move    x:(r1)+,b               ; TRIGSEEN; -> FLAGS
-        cmp     a,b
-        jne     trigger_attack          ; rare: external, returns to ob_keyed or ob_release
-        move    x:(r1)+,n4              ; FLAGS; -> STATE
+        cmp     a,b       x:(r1)+,n4    ; FLAGS; -> SL
+        jne     <ob_trigger
         jset    #0,n4,ob_keyed
-        ; Idle test: key up, no key-on pending, envelope silent. Such an
-        ; operator's gains are zero and nothing else it would compute is
-        ; observable, so it costs a dozen instructions.
-        move    (r1)+                   ; -> ENV
-        move    x:(r1)-,b               ; ENV; -> STATE
-        move    x:k_env_silent,x0
-        cmp     x0,b
-        jeq     <ob_idle
-ob_release:
-        move    n5,x:(r1)               ; key up: released, whatever it was
+        ; Key up: released, whatever it was. With a silent envelope its gains
+        ; are zero and nothing else it would compute is observable.
+        move    (r1)+                   ; -> STATE
+        move    n5,x:(r1)+              ; -> ENV
+        move    n5,n1
+        move    x:(r1),b                ; ENV
+        move    x:k_env_off,x0
+        cmp     x0,b      x:(r1+n1),n0  ; the release rate
+        jge     <ob_idle
+ob_release:                             ; b = ENV, r1 -> ENV, n0 = the rate: sustain comes here too
+        move    l:(r0+n0),x             ; x1 = the step, x0 = its lead
+        add     x1,b
+ob_level_store:                         ; x0 = the lead
+        add     x0,b      b,x:(r1)+     ; ENV; b = the attenuation the block plays
+        move    x:(r1)+,x0              ; TLKSL
+ob_total:
+        add     x0,b      x:(r1)+,a     ; INCBASE; -> WFBASE
+        jclr    #1,n4,ob_no_tremolo
+        move    x:tremolo_value,x0
+        add     x0,b
+ob_no_tremolo:
+        move    b,x1                    ; limited: full attenuation
+        mpy     x1,y1,b
+        move    b1,n7
+        jclr    #2,n4,ob_no_vibrato
+        move    x:vibrato_offset,n1
+        nop
+        move    x:(r1+n1),x0            ; the delta of this LFO position
+        add     x0,a                    ; a1 wraps, as the host's sum does
+ob_no_vibrato:
+        move    x:(r7+n7),x1            ; GAIN
+        mpy     x1,y0,b   a1,x:(r3)+    ; GAINMOD = GAIN >> 7; render parameters: INC
+        move    #<OP_STRIDE+OPR_TRIG-OPR_WFBASE,n1
+        move    x1,x:(r3)+              ; GAIN
+        move    b1,x0
+        move    x0,x:(r3)+              ; GAINMOD
+        move    x:(r1)+n1,a             ; WFBASE; -> the next record's TRIG
+        move    a1,x:(r3)+
+        rts
+ob_idle:                                ; r1 -> ENV
+        move    #<OP_STRIDE+OPR_TRIG-OPR_ENV,n1
+        clr     a         (r3)+n3       ; its render parameters stay stale
+        move    a1,x1
+        move    a1,x0
+        move    (r1)+n1
+        rts
 ob_keyed:
+        move    x:(r1)+,a               ; SL
         move    x:(r1)+,n1              ; STATE; -> ENV
-        move    x:(r1)+,b               ; ENV; -> SL
-        move    x:(r1)+,x1              ; SL; -> RATE_A
-        jclr    #0,x:control_tick,ob_env_store
+        move    x:(r1),b                ; ENV
         move    x:(r1+n1),n0            ; the rate of this state
-        jset    #1,n1,ob_slide          ; sustain or release
-        jset    #0,n1,ob_decay
-        ; attack
+        jset    #1,n1,ob_release        ; sustain
+        jclr    #0,n1,ob_attack
+; The chip leaves decay when the envelope's top five bits equal the sustain
+; level: below it the step may reach it, inside that one sustain step the
+; envelope holds where it is, and past it (a level lowered under a running
+; decay) the decay runs on to silence.
+ob_decay:
+        move    l:(r0+n0),x             ; x1 = the step, x0 = its lead
+        cmp     a,b
+        jge     <ob_decay_past
+        add     x1,b
+        cmp     a,b
+        jge     <ob_decay_reached
+ob_decay_level:
+        add     x0,b      b,x:(r1)+     ; ENV
+        cmp     a,b       x:(r1)+,x0    ; TLKSL
+        tgt     a,b                     ; not past the sustain level
+        jmp     <ob_total
+; An operator in attack: b = ENV, r1 -> ENV, n0 = the rate.
+ob_attack:
         tst     b                       ; a zero envelope can leave attack at any rate
         jeq     <ob_attack_done
         move    n0,a
         tst     a
-        jeq     <ob_env_store            ; rate zero holds exactly
+        jeq     <ob_attack_holds         ; rate zero holds exactly
         move    x:k_sixty,x0
         cmp     x0,a
-        jge     <ob_env_store            ; maximum rate selected mid-attack also holds
+        jge     <ob_attack_holds         ; maximum rate selected mid-attack also holds
         move    #>ATTACK_TABLE,r0
         move    b1,x1                   ; env
         move    x:(r0+n0),x0            ; retention factor
@@ -566,88 +626,43 @@ ob_keyed:
         move    #>DECAY_TABLE,r0
         move    x:k_attack_done,x0
         cmp     x0,b
-        jge     <ob_env_store            ; still attacking
+        jlt     <ob_attack_done
+ob_attack_holds:
+        move    #<0,x0                  ; an attack plays its level as it is
+        jmp     <ob_level_store
 ob_attack_done:
-        clr     b
-        move    #>1,x0
-ob_state_store:
-        move    #>OPR_STATE-OPR_RATE_A,n1
+        clr     b         (r1)-         ; -> STATE
+        move    #>STATE_DECAY,x0
+        move    x0,x:(r1)-              ; -> SL
+        move    x:(r1)+,a               ; SL
+        move    (r1)+                   ; -> ENV
+        move    x0,n1
         nop
-        move    x0,x:(r1+n1)            ; state = decay, or sustain
-        jmp     <ob_snap                 ; (an envelope of zero passes it unchanged)
-; The chip leaves decay when the envelope's top five bits equal the sustain
-; level: below it the step may reach it, inside that one sustain step the
-; envelope holds where it is, and past it (a level lowered under a running
-; decay) the decay runs on to silence.
-ob_decay:
-        move    x:(r0+n0),x0            ; the step
-        cmp     x1,b
-        jge     <ob_decay_past
-        add     x0,b
-        cmp     x1,b
-        jlt     <ob_snap
-        move    x1,b                    ; reached: hold at SL, sustain
-ob_decay_sustain:
-        move    #>2,x0
-        jmp     <ob_state_store
-ob_decay_past:
-        move    y0,a                    ; one sustain step, 16 << 12
-        add     x1,a
+        move    x:(r1+n1),n0            ; the decay's rate
+        nop
+        move    y:(r0+n0),x0            ; its lead
+        jmp     <ob_decay_level
+ob_decay_past:                          ; a = SL
+        move    #>$040000,x0            ; one sustain step, 16 units
+        add     x0,a
         cmp     a,b
-        jlt     <ob_decay_sustain
-        add     x0,b
-        jmp     <ob_snap
-ob_slide:
-        move    x:(r0+n0),x0            ; the step
-        add     x0,b
-ob_snap:
-        move    x:k_env_snap,x0
-        cmp     x0,b
-        jlt     <ob_env_store
-        move    x:k_env_silent,b
-ob_env_store:                           ; b = env; r1 -> RATE_A
-        move    (r1)-                   ; -> SL
-        move    b1,x:-(r1)              ; ENV; -> ENV
-        ; envOut = (env >> 12) + TLKSL (+ tremolo), clamped to 0x1ff
-        move    #<OPR_TLKSL-OPR_ENV,n1
-        move    b1,x1
-        mpy     y1,x1,a   (r1)+n1       ; -> TLKSL
-        move    x:(r1)+,x0              ; TLKSL; -> INCBASE
-        add     x0,a
-        jclr    #1,n4,ob_no_tremolo
-        move    x:tremolo_value,x0
-        add     x0,a
-ob_no_tremolo:
-        move    x:k_env_out_max,x0
-        cmp     x0,a
-        jle     <ob_gain_lookup
-        move    x0,a
-ob_gain_lookup:
-        move    a1,n7
-        move    x:(r1)+,a               ; INCBASE; -> the unused word
-        move    x:(r7+n7),x1            ; GAIN
-        mpy     x1,y0,b   (r1)+         ; GAINMOD = GAIN >> 7; -> WFBASE
-        jclr    #2,n4,ob_no_vibrato
-        move    x:vibrato_offset,n1
+        jlt     <ob_sustain
+        add     x1,b      y:(r0+n0),x0
+        jmp     <ob_level_store
+ob_decay_reached:
+        move    a,b                     ; hold at SL
+ob_sustain:
+        move    (r1)-                   ; -> STATE
+        move    #>STATE_SUSTAIN,x0
+        move    x0,x:(r1)+              ; -> ENV
+        move    x0,n1
         nop
-        move    x:(r1+n1),x0            ; the delta of this LFO position
-        add     x0,a                    ; a1 wraps, as the host's sum does
-ob_no_vibrato:
-        move    #<OP_STRIDE+OPR_TRIG-OPR_WFBASE,n1
-        move    a1,x:(r3)+              ; render parameters: INC
-        move    x1,x:(r3)+              ; GAIN
-        move    b1,x0
-        move    x0,x:(r3)+              ; GAINMOD
-        move    x:(r1)+n1,a             ; WFBASE; -> the next record's TRIG
-        move    a1,x:(r3)+
-        rts
-ob_idle:                                ; r1 -> STATE
-        move    #<OP_STRIDE+OPR_TRIG-OPR_STATE,n1
-        clr     a         (r3)+n3       ; its render parameters stay stale
-        move    a1,x1
-        move    a1,x0
-        move    (r1)+n1
-        rts
+        move    x:(r1+n1),n0            ; the sustain's rate
+        nop
+        move    y:(r0+n0),x0            ; its lead
+        jmp     <ob_level_store
+ob_trigger:
+        jmp     trigger_attack          ; rare: external, returns to ob_release or ob_attack
 
 ; Stream emit: the mix ring plus this block's expanded PCM, doubled and
 ; limited, as interleaved stereo into the SSI ring, with a running checksum
@@ -749,10 +764,8 @@ start_cleared:
         move    a1,x:k_attack_done
         move    #>ENV_SILENT,a
         move    a1,x:k_env_silent
-        move    #>ENV_SNAP,a
-        move    a1,x:k_env_snap
-        move    #>$1ff,a
-        move    a1,x:k_env_out_max
+        move    #>ENV_OFF,a
+        move    a1,x:k_env_off
         move    #>$400000,a
         move    a1,x:noise_state
         jsr     rewind
@@ -932,30 +945,140 @@ host_receive:
 ; jump from op_boundary with a = TRIG and r1 at FLAGS; returns into it past
 ; the idle test, which a pending key-on fails.
 trigger_attack:
+        jsr     trigger_record
+        jset    #0,n4,ta_keyed
+        move    (r1)+                   ; -> STATE
+        move    n5,x:(r1)+              ; key up again: released; -> ENV
+        move    n5,n1
+        nop
+        move    x:(r1+n1),n0
+        jmp     ob_release
+ta_keyed:
+        move    (r1)+                   ; -> STATE
+        move    #>STATE_ATTACK,x0
+        move    x0,n1
+        move    x0,x:(r1)+              ; -> ENV
+        move    x:(r1+n1),n0
+        jmp     ob_attack
+
+; A key-on: r1 -> SL, a = TRIG. Leaves b = ENV, zero at the maximum attack rate.
+trigger_record:
+        move    (r1)-
         move    (r1)-                   ; -> TRIGSEEN
         move    a1,x:(r1)-              ; TRIGSEEN = TRIG; -> TRIG
         clr     a         (r1)-         ; -> PHASE
         move    a1,x:(r5)               ; history to zero
         move    a1,y:(r5)
         move    a10,l:(r1)              ; phase to zero
-        move    #<OPR_STATE,n1
-        move    x:k_sixty,x0
-        move    a1,x:(r1+n1)            ; state = attack
-        move    #<OPR_RATE_A,n1
-        nop
-        move    x:(r1+n1),b
-        cmp     x0,b
-        jlt     ta_done
         move    #<OPR_ENV,n1
+        move    x:k_env_off,x0
+        move    x:(r1+n1),b
+        cmp     x0,b      #<OPR_RATE_A,n1
+        jlt     tr_env
+        move    x:k_env_silent,b
+tr_env:
+        move    x:k_sixty,x0
+        move    x:(r1+n1),a
+        cmp     x0,a      #<OPR_SL,n1
+        jlt     tr_rate
+        clr     b                       ; no attenuation
+tr_rate:
+        move    (r1)+n1                 ; -> SL
+        rts
+
+; The same operator in a span that an event starts inside a block (opInside of
+; the host reference): the envelope takes no step and the operator plays the
+; block's level on, except one that starts to fall here, by an instant key-on
+; or a key-off. That one plays the mean of what is left of the block, and its
+; envelope moves back by the part of the step before the event, below zero if
+; need be, so that the next block's step ends where it should.
+op_inside:
+        move    x:(r1)+,a               ; TRIG
+        move    x:(r1)+,b               ; TRIGSEEN; -> FLAGS
+        cmp     a,b       x:(r1)+,n4    ; FLAGS; -> SL
+        jne     oi_trigger
+        jset    #0,n4,oi_keyed
+        move    (r1)+                   ; -> STATE
+        move    n5,a
+        move    x:(r1),x0               ; STATE
+        cmp     x0,a      a,x:(r1)+     ; released; -> ENV
+        move    n5,n1
+        jne     oi_falls                ; just now
+        move    x:(r1),b                ; ENV
+        move    x:k_env_off,x0
+        cmp     x0,b
+        jge     ob_idle
+oi_level_on:                            ; b = ENV, r1 -> ENV, n1 = the state
+        move    x:(r1+n1),n0
         nop
-        move    a1,x:(r1+n1)            ; maximum-rate key-on: no attenuation
-ta_done:
-        move    #<OPR_FLAGS,n1
+        move    y:(r0+n0),x0            ; the lead
+        add     x0,b      b,x:(r1)+
+oi_floor:
+        tst     b
+        jpl     oi_total                ; an envelope below zero sounds at zero
+        clr     b
+oi_total:
+        move    x:(r1)+,x0              ; TLKSL
+        jmp     ob_total
+oi_keyed:
+        move    x:(r1)+,a               ; SL
+        move    x:(r1)+,n1              ; STATE; -> ENV
+        move    x:(r1),b                ; ENV
+        jset    #1,n1,oi_level_on
+        jclr    #0,n1,ob_attack_holds
+        cmp     a,b       x:(r1+n1),n0
+        jgt     oi_level_on             ; past the sustain level
+        move    y:(r0+n0),x0
+        add     x0,b      b,x:(r1)+
+oi_decay_limit:
+        cmp     a,b
+        tgt     a,b
+        jmp     oi_floor
+oi_trigger:
+        jsr     trigger_record          ; b = ENV, r1 -> SL
+        jset    #0,n4,oi_trigger_keyed
+        move    (r1)+                   ; -> STATE
+        move    n5,x:(r1)+              ; -> ENV
+        move    n5,n1
+        jmp     oi_falls_from
+oi_trigger_keyed:
+        move    #<OPR_RATE_A-OPR_SL,n1
+        move    x:k_sixty,x0
+        move    x:(r1+n1),a
+        cmp     x0,a      (r1)+         ; -> STATE
+        jge     oi_instant
+        move    #>STATE_ATTACK,x0
+        move    x0,x:(r1)+              ; -> ENV
+        jmp     ob_attack_holds
+oi_instant:
+        move    #>STATE_DECAY,x0
+        move    x0,x:(r1)+              ; -> ENV
+        move    x0,n1
+        jmp     oi_falls_from
+oi_falls:
+        move    x:(r1),b                ; ENV
+oi_falls_from:                          ; b = ENV, r1 -> ENV, n1 = the new state
+        move    x:block_end,a
+        move    x:frame_index,x0
+        sub     x0,a      x:(r1+n1),n0
+        move    a1,x0
+        move    #>$020000,x1
+        mpy     x0,x1,a                 ; what is left of the block, as a fraction in a0
+        move    a0,x1
+        move    x:(r0+n0),x0            ; the step
+        mpy     x0,x1,a
+        move    a1,a
+        sub     x0,a
+        add     b,a       y:(r0+n0),x0  ; the lead
+        move    a,x:(r1)+               ; ENV, moved back; -> TLKSL
+        mpy     x0,x1,a
+        move    a1,x0
+        add     x0,b
+        jset    #1,n1,oi_floor          ; a release
+        move    #>OPR_SL-OPR_TLKSL,n1
         nop
-        move    (r1)+n1                 ; -> FLAGS
-        move    x:(r1)+,n4              ; FLAGS; -> STATE
-        jset    #0,n4,ob_keyed
-        jmp     ob_release
+        move    x:(r1+n1),a             ; SL
+        jmp     oi_decay_limit
 
 render_channels:
         move    #>CH_BASE,a
@@ -1392,7 +1515,7 @@ ebs_store:
 ; r4 = gain pair, r5 = history word.
 
 block_boundary:
-        jclr    #0,x:control_tick,bb_operators
+        jclr    #0,x:control_tick,bb_inside
         ; tremolo: a 210-step triangle at 3.7 Hz, positions in 12 fraction bits
         move    x:tremolo_phase,a
         move    #>OPL_TREMOLO_STEP,x0
@@ -1423,7 +1546,10 @@ bb_trem_rising:
         move    #>$080000,y0            ; >> 4
 bb_trem_scaled:
         mpy     x1,y0,a
-        move    a1,x:tremolo_value
+        move    a1,x1
+        move    #>$002000,y0            ; << 14, an envelope word
+        mpy     x1,y0,a
+        move    a0,x:tremolo_value
 
         ; vibrato: eight positions at 6.1 Hz, each selecting one of the
         ; record's increment deltas
@@ -1458,15 +1584,36 @@ bb_operators:
         move    #>DECAY_TABLE,r0
         move    #>GAIN_TABLE,r7
         move    #<RT_STRIDE,n3
-        move    #<3,n5
+        move    #<STATE_RELEASE,n5
         move    #>$010000,y0
-        move    #>$000800,y1
+        move    #>$000200,y1
         do      x:channel_count,bb_channels_done
         jsr     channel_boundary
         nop
 bb_channels_done:
         jset    #0,x:rhythm_on,rhythm_boundary
         rts
+
+; A span that an event starts inside a block: the same pass with op_inside in
+; op_boundary's place, by a jump over its first two words for as long.
+bb_inside:
+        move    #>bb_jump,r0
+        jsr     bb_patch
+        jsr     bb_operators
+        move    #>bb_entry,r0
+bb_patch:
+        move    #>op_boundary,r1
+        nop
+        movem   p:(r0)+,x0
+        movem   x0,p:(r1)+
+        movem   p:(r0)+,x0
+        movem   x0,p:(r1)+
+        rts
+bb_jump:
+        jmp     >op_inside
+bb_entry:                               ; op_boundary's own
+        move    x:(r1)+,a
+        move    x:(r1)+,b
 
 ; ------------------------------------------------------- rhythm boundary
 ;
@@ -1608,10 +1755,10 @@ rb_gain:
         clr     a
         jset    #0,x:(r1+n1),rbg_sounding
         move    #<OPR_ENV,n1
-        move    x:k_env_silent,x0
+        move    x:k_env_off,x0
         move    x:(r1+n1),b
         cmp     x0,b
-        jeq     rbg_store
+        jge     rbg_store
 rbg_sounding:
         move    x:(r3),a
         asl     a

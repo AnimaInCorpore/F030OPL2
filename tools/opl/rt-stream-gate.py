@@ -205,7 +205,9 @@ def main():
         "checksum_expected": shape["period_checksum"],
         "checksum_dsp": checksum,
         "checksum_equal": checksum == shape["period_checksum"] and periods_rendered == shape["periods"],
-        "on_time": late == 0,
+        # The kernel starts counting late periods with the first that plays on
+        # time, so a stream too heavy for any reads as none late: no slack tells.
+        "on_time": late == 0 and slack_words > 0,
         # The least time any render on time left before the transmitter reached
         # the half it rendered: the stream's tightest deadline, the host's
         # transport included. Zero once the transmitter caught a render; the
@@ -232,6 +234,8 @@ def main():
                              f"expected about {stall['late_expected']}")
     elif late:
         raise SystemExit(f"{late} periods were late")
+    elif not slack_words:
+        raise SystemExit("the transmitter caught a render: no period played on time")
 
 
 if __name__ == "__main__":

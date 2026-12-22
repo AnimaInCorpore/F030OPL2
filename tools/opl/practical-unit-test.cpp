@@ -7,6 +7,8 @@
 //    aliases it and retimed to the codec rate
 //  * sustain level: changing it under a running decay never lowers the
 //    attenuation, and the envelope ends where the chip's does
+//  * falls inside a block: a key-off or an instant key-on at any frame leaves
+//    the envelope, and plays the level, of a ramp that starts there
 //  * reset: a reset under a held note leaves the machine as a fresh one
 //  * attack: zero and maximum rates hold mid-attack, maximum key-on is instant
 //  * pause: FM state is frozen and silent, PCM still plays, resume is continuous
@@ -17,6 +19,7 @@
 //  * waveform select enable: an OPL2's waveforms wait for register 1
 //
 // usage: opl-practical-unit-test
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
@@ -128,10 +131,10 @@ unsigned long checkSustainLevel(unsigned long *comparedOut) {
 					// comparable, only that the attenuation never falls.
 					const int newLevel = (after == 15 ? 31 : after) << 4;
 					const int exactNow = p.exact.slot[3].envRaw;
-					const int practicalNow = p.practical.op[1].w[P::OP_ENV] >> 12;
+					const int practicalNow = p.practical.op[1].w[P::OP_ENV] >> P::kEnvShift;
 					const int exactSide = exactNow < newLevel ? 0 : exactNow < newLevel + 16 ? 1 : 2;
 					const int practicalSide = practicalNow < newLevel ? 0 : practicalNow < newLevel + 16 ? 1 : 2;
-					const bool comparable = p.exact.slot[3].envGen == p.practical.op[1].w[P::OP_STATE]
+					const bool comparable = p.exact.slot[3].envGen + P::kAttack == p.practical.op[1].w[P::OP_STATE]
 					                        && exactSide == practicalSide;
 					p.write(0x83, (uint8_t)((after << 4) | 0x4));
 					int32_t previous = p.practical.op[1].w[P::OP_ENV];
@@ -146,7 +149,7 @@ unsigned long checkSustainLevel(unsigned long *comparedOut) {
 						E::generate(&p.exact, &left, &right);
 					// Both have settled: in sustain at some level, or decayed to silence.
 					const int exactEnv = p.exact.slot[3].envRaw;
-					const int practicalEnv = previous >> 12;
+					const int practicalEnv = previous >> P::kEnvShift;
 					compared += comparable;
 					if (comparable && abs(exactEnv - practicalEnv) > 16)
 						fail("settled envelope differs", exactEnv, practicalEnv, before * 16 + after, wait);
@@ -625,6 +628,50 @@ void checkEventSplits() {
 		fail("mid-block pause advanced control time");
 }
 
+// An operator that starts to fall inside a block, by a key-off or an instant
+// key-on: at every offset and rate, the next block takes the envelope up where
+// a ramp from the event would be, and the rest of this one plays that ramp's
+// mean power.
+unsigned checkFallsInside() {
+	unsigned checked = 0;
+	for (int keyOn = 0; keyOn < 2; ++keyOn) {
+		for (int rate = 0; rate < 64; ++rate) {
+			for (int cut = 1; cut < P::kBlockFrames; ++cut, ++checked) {
+				Pair p;
+				P::Chip &chip = p.practical;
+				int32_t *w = chip.op[1].w;
+				const int32_t start = keyOn ? 0 : 64 << P::kEnvShift;
+				w[P::OP_STATE] = keyOn ? P::kRelease : P::kSustain;
+				w[P::OP_ENV] = keyOn ? P::kEnvSilent : start;
+				w[P::OP_FLAGS] = keyOn ? 0 : 1;
+				w[P::OP_SL] = 31 << 4 << P::kEnvShift;
+				w[P::OP_RATE_A] = 60;
+				w[P::OP_RATE_D] = rate;
+				w[P::OP_RATE_R] = rate;
+				int32_t out[P::kBlockFrames], right[P::kBlockFrames];
+				P::renderSpanStereo(&chip, nullptr, out, right, cut, true);
+				w[P::OP_FLAGS] = keyOn;
+				w[P::OP_TRIG] += keyOn;
+				const int rest = P::kBlockFrames - cut;
+				P::renderSpanStereo(&chip, nullptr, out, right, rest, false);
+				const double units = (double)kOplDecayBlock[rate] / (1 << P::kEnvShift);
+				const double fall = units * rest / P::kBlockFrames;
+				double power = 0;
+				for (int i = 0; i < 64; ++i)
+					power += std::pow(2.0, -(start / (1 << P::kEnvShift) + fall * (i + 0.5) / 64) / 16.0) / 64;
+				const double played = 20 * std::log10(w[P::OP_GAIN] / (double)(1 << 22));
+				if (std::fabs(played - 10 * std::log10(power)) > 0.2 + units * 0.01)
+					fail("level of a fall inside a block", keyOn, rate, cut, (long)(1000 * (played - 10 * std::log10(power))));
+				P::renderSpanStereo(&chip, nullptr, out, right, P::kBlockFrames, true);
+				const double next = start + fall * (1 << P::kEnvShift);
+				if (std::fabs(w[P::OP_ENV] - next) > 2)
+					fail("envelope after a fall inside a block", keyOn, rate, cut, (long)(w[P::OP_ENV] - next));
+			}
+		}
+	}
+	return checked;
+}
+
 // The decoder's table of operator indices and its dirty-bit masks against
 // what they stand for: the channel slot table and a plain 64-bit shift.
 void checkDecoderTables() {
@@ -663,9 +710,10 @@ int main() {
 	checkWaveformEnable();
 	checkOpl3Layers();
 	checkEventSplits();
+	const unsigned falls = checkFallsInside();
 	std::printf("{\"increments_checked\": %lu, \"sustain_level_cases\": %lu,"
 	            " \"sustain_level_cases_settled_alike\": %lu, \"attack_change_cases\": %u,"
-	            " \"rhythm_phase_selections\": %lu, \"rhythm_key_writes\": %u, \"failures\": %u}\n",
-	            pitches, levels, settled, attacks, selections, rhythmWrites, g_failures);
+	            " \"rhythm_phase_selections\": %lu, \"rhythm_key_writes\": %u, \"falls_inside_blocks\": %u, \"failures\": %u}\n",
+	            pitches, levels, settled, attacks, selections, rhythmWrites, falls, g_failures);
 	return g_failures ? 1 : 0;
 }

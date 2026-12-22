@@ -173,6 +173,9 @@ def main():
         problems.append("a period overflowed the DSP's event table")
     if late:
         problems.append(f"{late} periods were late")
+    elif not slack:
+        # the kernel starts counting with the first period that plays on time
+        problems.append("the transmitter caught a render: no period played on time")
     if problems:
         raise SystemExit("; ".join(problems))
 

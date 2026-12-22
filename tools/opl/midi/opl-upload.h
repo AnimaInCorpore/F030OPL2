@@ -18,7 +18,7 @@
 
 namespace OplMidi {
 
-enum { kUploadBlocks = 17, kUploadBlocksWithoutOpl3 = 16 };
+enum { kUploadBlocks = 18, kUploadBlocksWithoutOpl3 = 17 };
 
 // opl3Waves: the eight-waveform tables above Y:$2800. An OPL2 never selects
 // them, so a player may leave them out and save 4,096 words of upload.
@@ -47,6 +47,7 @@ void uploadTables(Out &out, int channelCount, bool opl3Waves) {
 
 	out.block(0, P::kAttackTable, kOplAttackBlock, 64);
 	out.block(0, P::kDecayTable, kOplDecayBlock, 64);
+	out.block(1, P::kDecayTable, kOplDecayLead, 64);
 	for (int i = 0; i < 8; ++i)
 		w[i] = (uint32_t)P::kVibratoOffset[i];
 	out.block(0, P::kVibratoTable, w, 8);

@@ -45,7 +45,7 @@ PCM_DIVIDER = 4     # host PCM runs at the codec rate over this
 # fast (10 ms early on a slow attack, measured against the exact kernel).
 ATTACK_FIT_LEVEL = 32
 ATTACK_DONE_UNITS = 4
-ENV_FRACTION_BITS = 12           # envelope word: attenuation units * 2^12
+ENV_FRACTION_BITS = 14           # envelope word: attenuation units * 2^14, so 0x1ff.. fills the 24-bit word
 ENV_OFF = 0x1F8                  # the chip snaps a released envelope here
 EG_INC_STEP = ((0, 0, 0, 0), (1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 1, 0))
 
@@ -153,6 +153,15 @@ def practical_tables():
         samples = decay_samples(rate)
         units_per_block = ENV_OFF / samples * NATIVE_PER_BLOCK
         decay.append(min(0x7FFFFF, int(round(units_per_block * (1 << ENV_FRACTION_BITS)))))
+    # A block plays one level, so a falling envelope plays its mean power over
+    # the block: this many units below the level the block starts at, for the
+    # step x of the block's own rate. Playing the start itself makes a decay
+    # louder the faster it is, 15 dB at the chip's fastest.
+    lead = []
+    for step in decay:
+        x = step / (1 << ENV_FRACTION_BITS) * math.log(2.0) / 16.0
+        lead.append(int(round(-math.log2((1.0 - math.exp(-x)) / x) * 16.0 * (1 << ENV_FRACTION_BITS)))
+                    if step else 0)
     # Half the envelope gain 2^(-envOut/32) as a 24-bit fraction, against
     # waveform samples of twice the scale: no attenuation is then 0.5
     # exactly, where 1.0 would not fit the fraction. The chip is silent from
@@ -169,6 +178,7 @@ def practical_tables():
         "vibrato_step": int(round(NATIVE_PER_BLOCK / 1024.0 * 4096)),
         "attack": attack,
         "decay": decay,
+        "lead": lead,
     }
 
 
@@ -256,8 +266,10 @@ def main():
                 f"#define OPL_PRACTICAL_VIBRATO_STEP {tables['vibrato_step']}\n\n"
                 "/* Attack retention factor per block, 24-bit fraction, by 6-bit rate. */\n"
                 + c_table("kOplAttackBlock", tables["attack"], ctype="uint32_t", width=6) +
-                "\n/* Decay and release step per block, attenuation units * 2^12, by rate. */\n"
+                "\n/* Decay and release step per block, attenuation units * 2^14, by rate. */\n"
                 + c_table("kOplDecayBlock", tables["decay"], ctype="uint32_t", width=6) +
+                "\n/* How far a decaying block's mean power lies below the level it starts at. */\n"
+                + c_table("kOplDecayLead", tables["lead"], ctype="uint32_t", width=6) +
                 "\n/* Half the envelope gain 2^(-envOut/32), 24-bit fraction, zero from 0x1f8. */\n"
                 + c_table("kOplGain", tables["gain"], ctype="uint32_t", width=6)
                 + "\n/* GF(2) noise jump by 36 slot clocks, three byte slices. */\n"
@@ -283,7 +295,7 @@ def main():
         for rate in (4, 16, 32, 40, 48, 52, 56, 59, 60):
             print(f"rate {rate:2d}: attack {attack_samples(rate):8d} samples, factor"
                   f" {tables['attack'][rate] / (1 << 23):.6f}; decay {decay_samples(rate):8d} samples,"
-                  f" {tables['decay'][rate] / 4096:.4f} units/block")
+                  f" {tables['decay'][rate] / (1 << ENV_FRACTION_BITS):.4f} units/block")
 
 
 if __name__ == "__main__":

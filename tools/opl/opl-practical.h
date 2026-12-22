@@ -55,7 +55,7 @@ enum {
 	kChannelBase = 0x0900,       // X external channel records
 	kChannelStride = 8,
 	kAttackTable = 0x0a00,       // X external, 64 words
-	kDecayTable = 0x0a40,        // X external, 64 words
+	kDecayTable = 0x0a40,        // X external, 64 words; Y holds kOplDecayLead beside them
 	kVibratoTable = 0x0a80,      // X external, 8 words: the record offset of each LFO position's delta
 	kRouteTable = 0x0a90,        // X external, mix-ring base for the four OPL3 output masks
 	kRtParams = 0x0b00,          // X external, 4 words per operator: INC, GAIN, GAINMOD, WFBASE
@@ -99,16 +99,16 @@ enum {
 	OP_TRIG = 1,         // host: key-on edge count
 	OP_TRIGSEEN = 2,     // last applied key-on count
 	OP_FLAGS = 3,        // host: bit 0 key, bit 1 tremolo, bit 2 vibrato
-	OP_STATE = 4,        // 0 attack, 1 decay, 2 sustain, 3 release
-	OP_ENV = 5,          // attenuation units << 12
-	OP_SL = 6,           // host: sustain level << 4 << 12
-	OP_RATE_A = 7,       // host: effective 6-bit rates, 0 = hold
-	OP_RATE_D = 8,
-	OP_RATE_S = 9,
-	OP_RATE_R = 10,
-	OP_TLKSL = 11,       // host: (tl << 2) + scaled key-scale level
-	OP_INCBASE = 12,     // host: increment without vibrato
-	OP_WFBASE = 14,      // host: waveform table base in Y
+	OP_SL = 4,           // host: sustain level << 4 << kEnvShift
+	OP_STATE = 5,        // 4 attack, 5 decay, 6 sustain, 7 release: its rate's distance from ENV
+	OP_ENV = 6,          // attenuation units << kEnvShift
+	OP_TLKSL = 7,        // host: ((tl << 2) + scaled key-scale level) << kEnvShift
+	OP_INCBASE = 8,      // host: increment without vibrato
+	OP_WFBASE = 9,       // host: waveform table base in Y
+	OP_RATE_A = 10,      // host: effective 6-bit rates, 0 = hold
+	OP_RATE_D = 11,
+	OP_RATE_S = 12,
+	OP_RATE_R = 13,
 	OP_GAIN = 15,        // gain of a mix-bound product, 24-bit fraction of half the gain
 	OP_GAINMOD = 16,     // gain of a modulation-ring product, gain >> 7
 	OP_GAINFB = 17,      // gain of a feedback-history product
@@ -135,7 +135,19 @@ enum {
 	SC_RENDER_AHEAD = 0x0096     // stream only: nonzero renders block by block as the SSI ring frees
 };
 
-enum EnvelopeState { kAttack = 0, kDecay = 1, kSustain = 2, kRelease = 3 };
+enum EnvelopeState { kAttack = 4, kDecay = 5, kSustain = 6, kRelease = 7 };
+
+// The envelope's words carry 14 fraction bits, which puts full attenuation at
+// the top of a 24-bit word: the DSP's limiter then clamps every sum of them.
+// The chip is silent from 0x1f8 units up, and there an operator whose key is
+// up stops; one still keyed runs on to the clamp, at a gain of zero.
+enum {
+	kEnvShift = 14,
+	kEnvOff = 0x1f8 << kEnvShift,
+	kEnvSilent = 0x1ff << kEnvShift,
+	kEnvMax = 0x7fffff,
+	kSustainStep = 16 << kEnvShift
+};
 
 enum ChannelMode {
 	kModeSkip = 0, kModeCarrierOnly = 1, kModeFmFeedback = 2, kModeFmPlain = 3,
@@ -292,6 +304,7 @@ struct Chip {
 	int32_t drumTable[16];         // this block's drum sums, by (noise, combined, bit 8, noise)
 	uint32_t block;
 	int frames;          // length of the current event-aligned render span
+	int remaining;       // frames of the control block left when that span begins
 };
 
 static inline int slotOfChannel(int channel, int which) { return 2 * channel + which; }
@@ -305,7 +318,7 @@ static inline void reset(Chip *chip, int channels) {
 	chip->frames = kBlockFrames;
 	for (int i = 0; i < kSlots; ++i) {
 		chip->op[i].w[OP_STATE] = kRelease;
-		chip->op[i].w[OP_ENV] = 0x1ff << 12;
+		chip->op[i].w[OP_ENV] = kEnvSilent;
 		chip->op[i].w[OP_WFBASE] = kWaveBase;
 	}
 	for (int c = 0; c < kChannels; ++c)
@@ -337,76 +350,12 @@ static inline void poke(Chip *chip, uint16_t address, int32_t value) {
 
 // ----------------------------------------------------- block boundary pass
 
-static void opBoundary(Chip *chip, int channel, int which, bool controlTick = true) {
-	Op &op = chip->op[slotOfChannel(channel, which)];
-	Channel &ch = chip->ch[channel];
-	int32_t *w = op.w;
-
-	// An operator with its key up, no key-on pending and a silent envelope
-	// stays silent whatever else it holds: its gains are zero and nothing
-	// it would compute is observable, so the pass leaves it untouched.
-	if (w[OP_TRIG] == w[OP_TRIGSEEN] && !(w[OP_FLAGS] & 1) && w[OP_ENV] == (0x1ff << 12)) {
-		w[OP_GAIN] = w[OP_GAINMOD] = w[OP_GAINFB] = 0;
-		return;
-	}
-
-	if (w[OP_TRIG] != w[OP_TRIGSEEN]) {
-		w[OP_TRIGSEEN] = w[OP_TRIG];
-		w[OP_STATE] = kAttack;
-		op.phase = 0;
-		if (which == 0)
-			ch.hist0 = ch.hist1 = 0;
-		// Maximum rate is instant only on a key-on edge. Selecting that
-		// rate during an existing attack holds the chip's current envelope.
-		if (w[OP_RATE_A] >= 60)
-			w[OP_ENV] = 0;
-	}
-	if (!(w[OP_FLAGS] & 1) && w[OP_STATE] != kRelease)
-		w[OP_STATE] = kRelease;
-
-	int32_t env = w[OP_ENV];
-	if (controlTick) {
-	switch (w[OP_STATE]) {
-	case kAttack:
-		if (w[OP_RATE_A] > 0 && w[OP_RATE_A] < 60)
-			env = mpyHi(env, (int32_t)kOplAttackBlock[w[OP_RATE_A]]);
-		if (!env || (w[OP_RATE_A] > 0 && w[OP_RATE_A] < 60 && env < OPL_PRACTICAL_ATTACK_DONE)) {
-			env = 0;
-			w[OP_STATE] = kDecay;
-		}
-		break;
-	case kDecay:
-		// The chip leaves decay when the envelope's top five bits equal the
-		// sustain level, not when it is past it: a level lowered under a
-		// running decay is never met again, and the decay runs on to silence.
-		if (env < w[OP_SL]) {
-			env += (int32_t)kOplDecayBlock[w[OP_RATE_D]];
-			if (env >= w[OP_SL]) {
-				env = w[OP_SL];
-				w[OP_STATE] = kSustain;
-			}
-		} else if (env < w[OP_SL] + (16 << 12)) {
-			w[OP_STATE] = kSustain;
-		} else {
-			env += (int32_t)kOplDecayBlock[w[OP_RATE_D]];
-		}
-		break;
-	case kSustain:
-		env += (int32_t)kOplDecayBlock[w[OP_RATE_S]];
-		break;
-	default:
-		env += (int32_t)kOplDecayBlock[w[OP_RATE_R]];
-		break;
-	}
-	if (w[OP_STATE] != kAttack && env >= (0x1f8 << 12))
-		env = 0x1ff << 12;
-	w[OP_ENV] = env;
-	}
-
-	int32_t envOut = (env >> 12) + w[OP_TLKSL] + ((w[OP_FLAGS] & 2) ? chip->tremolo : 0);
-	if (envOut > 0x1ff)
-		envOut = 0x1ff;
-	const int32_t gain = (int32_t)kOplGain[envOut];
+// What an operator plays in this span at this attenuation.
+static inline void opLevel(Chip *chip, const Channel &ch, int32_t *w, int32_t level) {
+	level += w[OP_TLKSL] + ((w[OP_FLAGS] & 2) ? chip->tremolo << kEnvShift : 0);
+	if (level > kEnvMax)
+		level = kEnvMax;
+	const int32_t gain = (int32_t)kOplGain[level >> kEnvShift];
 	w[OP_GAIN] = gain;
 	w[OP_GAINMOD] = mpyHi(gain, 1 << 16);
 	w[OP_GAINFB] = ch.w[CH_FBMUL] ? mpyHi(gain, ch.w[CH_FBMUL]) : 0;
@@ -415,6 +364,139 @@ static void opBoundary(Chip *chip, int channel, int which, bool controlTick = tr
 	if (w[OP_FLAGS] & 4)
 		inc = wrap24(inc + w[kVibratoOffset[chip->vibratoPos]]);
 	w[OP_INC] = inc;
+}
+
+// An operator with its key up, no key-on pending and a silent envelope stays
+// silent whatever else it holds: its gains are zero and nothing it would
+// compute is observable, so the pass leaves it untouched.
+static inline bool opIdle(int32_t *w) {
+	if ((w[OP_FLAGS] & 1) || w[OP_ENV] < kEnvOff)
+		return false;
+	w[OP_GAIN] = w[OP_GAINMOD] = w[OP_GAINFB] = 0;
+	return true;
+}
+
+// A new key-on: true if it starts at no attenuation.
+static bool opTrigger(Op &op, Channel &ch, int which) {
+	int32_t *w = op.w;
+	w[OP_TRIGSEEN] = w[OP_TRIG];
+	w[OP_STATE] = kAttack;
+	op.phase = 0;
+	if (which == 0)
+		ch.hist0 = ch.hist1 = 0;
+	if (w[OP_ENV] >= kEnvOff)
+		w[OP_ENV] = kEnvSilent;
+	// Maximum rate is instant only on a key-on edge. Selecting that
+	// rate during an existing attack holds the chip's current envelope.
+	if (w[OP_RATE_A] < 60)
+		return false;
+	w[OP_ENV] = 0;
+	return true;
+}
+
+// A block's first span: the envelope takes the block's step. The level is
+// where the block begins, and for a falling envelope the lead from there to
+// its mean power over the block.
+static void opBoundary(Chip *chip, int channel, int which) {
+	Op &op = chip->op[slotOfChannel(channel, which)];
+	Channel &ch = chip->ch[channel];
+	int32_t *w = op.w;
+
+	if (w[OP_TRIG] != w[OP_TRIGSEEN])
+		opTrigger(op, ch, which);
+	else if (opIdle(w))
+		return;
+	if (!(w[OP_FLAGS] & 1))
+		w[OP_STATE] = kRelease;
+
+	int32_t env = w[OP_ENV], level;
+	int32_t rate = w[OP_RATE_A + w[OP_STATE] - kAttack];
+	switch (w[OP_STATE]) {
+	case kAttack:
+		if (env && rate > 0 && rate < 60) {
+			env = mpyHi(env, (int32_t)kOplAttackBlock[rate]);
+			if (env < OPL_PRACTICAL_ATTACK_DONE)
+				env = 0;
+		}
+		level = env;
+		if (!env) {
+			w[OP_STATE] = kDecay;
+			level = (int32_t)kOplDecayLead[w[OP_RATE_D]];
+			if (level > w[OP_SL])
+				level = w[OP_SL];
+		}
+		break;
+	case kDecay:
+		// The chip leaves decay when the envelope's top five bits equal the
+		// sustain level, not when it is past it: a level lowered under a
+		// running decay is never met again, and the decay runs on to silence.
+		if (env < w[OP_SL]) {
+			env += (int32_t)kOplDecayBlock[rate];
+			if (env < w[OP_SL]) {
+				level = env + (int32_t)kOplDecayLead[rate];
+				if (level > w[OP_SL])
+					level = w[OP_SL];
+				break;
+			}
+			env = w[OP_SL];
+		} else if (env >= w[OP_SL] + kSustainStep) {
+			env += (int32_t)kOplDecayBlock[rate];
+			level = env + (int32_t)kOplDecayLead[rate];
+			break;
+		}
+		w[OP_STATE] = kSustain;
+		level = env + (int32_t)kOplDecayLead[w[OP_RATE_S]];
+		break;
+	default:
+		env += (int32_t)kOplDecayBlock[rate];
+		level = env + (int32_t)kOplDecayLead[rate];
+		break;
+	}
+	w[OP_ENV] = env > kEnvMax ? kEnvMax : env;
+	opLevel(chip, ch, w, level);
+}
+
+// A span that an event starts inside a block. The envelope takes no step and
+// the operator plays the block's level on - except one that starts to fall
+// here, by an instant key-on or a key-off: it plays the mean of what is left,
+// and its envelope moves back by the part of the step before the event, below
+// zero if need be, so that the next block's step ends where it should.
+static void opInside(Chip *chip, int channel, int which) {
+	Op &op = chip->op[slotOfChannel(channel, which)];
+	Channel &ch = chip->ch[channel];
+	int32_t *w = op.w;
+
+	bool falls = false;
+	if (w[OP_TRIG] != w[OP_TRIGSEEN]) {
+		falls = opTrigger(op, ch, which);
+		if (falls)
+			w[OP_STATE] = kDecay;
+	}
+	if (!(w[OP_FLAGS] & 1) && w[OP_STATE] != kRelease) {
+		w[OP_STATE] = kRelease;
+		falls = true;
+	} else if (opIdle(w)) {
+		return;
+	}
+
+	const int32_t env = w[OP_ENV];
+	int32_t level = env;
+	if (w[OP_STATE] != kAttack) {
+		const int32_t rate = w[OP_RATE_A + w[OP_STATE] - kAttack];
+		const int32_t lead = (int32_t)kOplDecayLead[rate];
+		if (falls) {
+			const int32_t left = chip->remaining << 18;   // of the block, a fraction
+			level += mpyHi(lead, left);
+			w[OP_ENV] = env - (int32_t)kOplDecayBlock[rate] + mpyHi((int32_t)kOplDecayBlock[rate], left);
+		} else {
+			level += lead;
+		}
+		if (w[OP_STATE] == kDecay && env <= w[OP_SL] && level > w[OP_SL])
+			level = w[OP_SL];
+		if (level < 0)
+			level = 0;
+	}
+	opLevel(chip, ch, w, level);
 }
 
 // Twice a product of a sample by a gain, as the rhythm section sounds: the
@@ -427,7 +509,7 @@ static inline int64_t doubledProduct(int32_t sample, int32_t gain) {
 // What a rhythm operator sounds at after the pass. The pass leaves an idle
 // operator's render parameters stale, so silence is read off its record.
 static inline int32_t rhythmGain(const Op &op) {
-	if (!(op.w[OP_FLAGS] & 1) && op.w[OP_ENV] == (0x1ff << 12))
+	if (!(op.w[OP_FLAGS] & 1) && op.w[OP_ENV] >= kEnvOff)
 		return 0;
 	return op.w[OP_GAIN];
 }
@@ -492,8 +574,12 @@ static void blockBoundary(Chip *chip, bool controlTick = true) {
 	}
 
 	for (int c = 0; c < chip->channels; ++c) {
-		opBoundary(chip, c, 0, controlTick);
-		opBoundary(chip, c, 1, controlTick);
+		for (int which = 0; which < 2; ++which) {
+			if (controlTick)
+				opBoundary(chip, c, which);
+			else
+				opInside(chip, c, which);
+		}
 		Channel &ch = chip->ch[c];
 		const bool modSilent = chip->op[slotOfChannel(c, 0)].w[OP_GAIN] == 0;
 		const bool carSilent = chip->op[slotOfChannel(c, 1)].w[OP_GAIN] == 0;
@@ -667,8 +753,11 @@ static void drumStageSilent(Chip *chip) {
 static inline void renderSpanStereo(Chip *chip, const int32_t *pcm, int32_t *left, int32_t *right,
                                     int frames, bool controlTick) {
 	chip->frames = frames;
+	if (controlTick)
+		chip->remaining = kBlockFrames;
 	if (!chip->paused)
 		blockBoundary(chip, controlTick);
+	chip->remaining -= frames;
 	memset(chip->mixRing, 0, sizeof(chip->mixRing));
 	memset(chip->leftRing, 0, sizeof(chip->leftRing));
 	memset(chip->rightRing, 0, sizeof(chip->rightRing));
@@ -843,7 +932,7 @@ struct Decoder {
 		for (int i = 0; i < kSlots; ++i) {
 			int32_t *shadow = shadowOp[i];
 			shadow[OP_STATE] = kRelease;
-			shadow[OP_ENV] = 0x1ff << 12;
+			shadow[OP_ENV] = kEnvSilent;
 			shadow[OP_WFBASE] = kWaveBase;
 			if (i >= channels * 2)
 				continue;   // never rendered
@@ -985,7 +1074,7 @@ struct Decoder {
 		int ksl = (OplKernel::kKslRom[ch.fnum >> 6] << 2) - ((8 - ch.block) << 5);
 		if (ksl < 0)
 			ksl = 0;
-		emitOp(index, OP_TLKSL, (s.tl << 2) + (ksl >> OplKernel::kKslShift[s.ksl]));
+		emitOp(index, OP_TLKSL, ((s.tl << 2) + (ksl >> OplKernel::kKslShift[s.ksl])) << kEnvShift);
 		const int ks = ksv >> ((s.ksr ^ 1) << 1);
 		emitOp(index, OP_RATE_A, effectiveRate(ks, s.ar));
 		emitOp(index, OP_RATE_D, effectiveRate(ks, s.dr));
@@ -995,7 +1084,7 @@ struct Decoder {
 
 	void updateSlot(int index) {
 		const SlotRegs &s = slot[index];
-		emitOp(index, OP_SL, ((s.sl == 15 ? 31 : s.sl) << 4) << 12);
+		emitOp(index, OP_SL, ((s.sl == 15 ? 31 : s.sl) << 4) << kEnvShift);
 		emitOp(index, OP_FLAGS, (slotKey[index] ? 1 : 0) | (s.tremolo ? 2 : 0) | (s.vibrato ? 4 : 0));
 		const int32_t wf = (waveformGate && !waveformEnable) ? 0 : s.wf;
 		emitOp(index, OP_WFBASE, waveBase(wf));

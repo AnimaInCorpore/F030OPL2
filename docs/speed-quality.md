@@ -15,6 +15,7 @@ Contents, in the order the work was done, with where it stands:
 - the serial carrier stage at eight cycles a frame (done, bit exact).
 - the carrier loaders, the render cursors and the channel boundary's constants (done, bit exact).
 - the 68030 building a file's periods ahead, and its decoder's per-write cost (done, output identical).
+- fast decays at their level, with a shorter boundary pass (done, changes the sound; not in a release yet).
 
 The figures below are retained historical F030OPL2 measurements from the
 initial validation and 2026-10-05 optimization work, not fresh runs of the current checkout.
@@ -385,6 +386,81 @@ The three layouts are the same source with only the version string changed:
 Hatari repeats a run exactly, so layout is what moves these counts. The build
 with the queue, 4 KB larger, sits a few periods above that spread from one
 sample; it runs the same loop. Every run stopped cleanly with equal checksums.
+
+## Fast decays at their level (2026-12-22)
+
+A control block plays one level per operator, and that level was where the
+block's envelope began. A falling envelope is below its start for the whole
+block, so a decay came out too loud, the more so the faster it is: by 0.6 dB at
+decay rate 9 and by 15 dB at rate 15, where the chip falls 24 dB within one
+block. Drums and plucked notes use these rates.
+
+**What changed.**
+
+- A falling envelope plays its mean power over the block. `kOplDecayLead`
+  (Y:$0a40, beside the decay steps in X) holds how far that lies below the
+  level the block starts at, for each of the 64 rates.
+- An event can start a fall in the middle of a block: a key-off, or a key-on
+  at the maximum attack rate. That operator then plays the mean of what is left
+  of the block, and its envelope is set so that the next block takes it up
+  where a ramp from the event would be (`opInside`, `op_inside` in the DSP).
+  All other operators play on at the block's level.
+- The envelope words have 14 fraction bits instead of 12. Full attenuation is
+  then the top of a 24-bit word, and the DSP's limiter does the clamping that
+  took compares and branches. `OP_SL` and `OP_TLKSL` are scaled the same way by
+  the decoder, and the operator record is ordered for the pass's address
+  register. `op_boundary` is shorter by more than the new level costs.
+
+**Accuracy.** Short notes against ymfm's YM3812, the reference model rendered
+on the PC; the DSP equals that model word for word (below). Error in energy:
+
+| test | before | after |
+| --- | ---: | ---: |
+| decay rate 9 | +0.62 dB | +0.07 dB |
+| decay rate 11 | +1.92 dB | +0.11 dB |
+| decay rate 13 | +5.80 dB | +1.28 dB |
+| decay rate 15 | +14.80 dB | +5.35 dB |
+| key scale rate, block 7 | +0.53 dB | +0.13 dB |
+| percussive note, release rate 8 | +0.39 dB | +0.06 dB |
+| decay to sustain level 14 | +0.35 dB | +0.05 dB |
+
+Pitch, total level, tremolo, vibrato and modulation depth are equal or better.
+What is left at rates 13 to 15 is the control block itself: the chip's fall is
+over within a fraction of the 32 frames that have one level here. A cymbal
+measures 2.9 dB below ymfm; the exact kernel in `opl-kernel.h` gives the
+practical kernel's level within 0.2 dB, so there the two references differ.
+
+**Speed.** Calibrated Hatari, every bench word equal to the host reference,
+every stream and song checksum equal, no late period in any run but the
+layered one:
+
+| case | before | after |
+| --- | ---: | ---: |
+| bench stress, timing, paths, cycles/frame | 271.39, 279.03, 219.37 | 263.10, 272.86, 213.22 |
+| bench phase, rhythm, cycles/frame | 251.47, 243.76 | 242.61, 237.90 |
+| stress stream min slack, render-ahead off / on | 47 / 47 frames | 65 / 64 frames |
+| rhythm stream min slack, render-ahead off / on | 7 / 6 frames | 24 / 24 frames |
+| `song.mid` min slack, render-ahead off / on | 95 / 253 frames | 117 / 265 frames |
+| `live.bin` min slack, render-ahead on | 582 frames | 581 frames |
+
+The program grew from 2,149 to 2,284 words, all of the pass in internal
+program memory. The experimental 18-channel layout went from
+538.26 to 521.08 cycles a frame, still far over the budget of 326.
+
+**A gate that could not fail.** The layered stream had reported no late period
+although no period of it can be on time: the kernel starts counting with the
+first one that is. `rt-stream-gate.py` and `midi-gate.py` now also fail when
+the least slack is zero. Every other run above has slack.
+
+**Checked how.** In the table, `song.mid` and `live.bin` were written as stream
+periods by `opl-midi --play` and played by the stream gate's host, not by
+F030MID. F030MID was rebuilt later (GCC 15.2.0, 2026-12-22) and passes
+`midi-gate` and `midi-live-gate`: checksums equal, no late period, least slack
+265 frames with render-ahead, 117 without, and 271 with live input (253, 95 and
+257 in the sections above).
+`practical-unit-test` has a new check: a key-off and an instant key-on at
+every frame of a block, at all 64 rates, against the ramp they start. Not
+auditioned, and not run on hardware.
 
 ## From F030SID (2026-10-09): host transport and SSI input
 
