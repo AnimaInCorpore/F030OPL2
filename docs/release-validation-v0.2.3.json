@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-22",
+  "release_tag": "v0.2.3",
+  "source_commit": "dffd48746581518159e98e63ac17682cdf1839ef",
+  "note": "Validation of the packaged v0.2.3 player, run before publication. The DSP kernel, its tables, the decoder and the table upload changed since v0.2.2; the player program (f030mid.cpp), the MIDI engine, the file reader and the instrument bank did not. The checksums differ from v0.2.2's because the sound does.",
+  "release_url": "https://github.com/AnimaInCorpore/F030OPL2/releases/tag/v0.2.3",
+  "prerelease": true,
+  "commands": [
+    "make check",
+    "make midi-release VERSION=v0.2.3",
+    "midi-gate.py release/v0.2.3/DEMO.MID --tos release/v0.2.3/F030MID.TTP --ahead on|off; midi-gate.py build/midi-test/live.bin --raw --tos release/v0.2.3/F030MID.TTP (the package-gate commands)",
+    "rt-bench-gate.py --scenario synthetic; rt-stream-gate.py --scenario stress|rhythm --seconds 1, with and without --render-ahead",
+    "midi-gate.py <vibrato worst case> --tos release/v0.2.3/F030MID.TTP --ahead on|off"
+  ],
+  "environment": "DSP-calibrated Hatari (F030Arcade third_party/hatari, commit 36580d91), TOS 4.02, 14 MB ST-RAM; player built with GCC 15.2.0 (m68k-atari-mintelf)",
+  "host_checks": {
+    "practical_failures": 0,
+    "midi_checks": 235,
+    "midi_failures": 0
+  },
+  "packaged_player_sha256": "1544f097a1b8ea4333ea4a772f18cdc085826ffd5c43c9fc05f51c4af84c806b",
+  "package_gates": {
+    "demo_ahead_on": {
+      "periods_submitted": 990,
+      "parameter_events_sent": 2884,
+      "checksum_equal": true,
+      "checksum_dsp": 16207380,
+      "late_periods": 0,
+      "min_slack_frames": 265,
+      "event_overflow": false,
+      "tables_match_fixture": true
+    },
+    "demo_ahead_off": {
+      "periods_submitted": 990,
+      "parameter_events_sent": 2884,
+      "checksum_equal": true,
+      "checksum_dsp": 16207380,
+      "late_periods": 0,
+      "min_slack_frames": 117,
+      "event_overflow": false,
+      "tables_match_fixture": true
+    },
+    "raw_live": {
+      "periods_submitted": 247,
+      "parameter_events_sent": 205,
+      "checksum_equal": true,
+      "checksum_dsp": 1000852,
+      "late_periods": 0,
+      "min_slack_frames": 271,
+      "event_overflow": false,
+      "tables_match_fixture": true
+    }
+  },
+  "vibrato_worst_case": {
+    "input": "generated again, not v0.2.2's file: nine channels, nine held notes (program 49, keys 48 to 80 in steps of 4), CC1 = 127, 20 s (sha256 edd6a7b3ded56d505c67f133d6adadd10b77affe4da5c266a585dc54fa9147c2)",
+    "ahead_on": {
+      "periods_submitted": 1409,
+      "parameter_events_sent": 51528,
+      "checksum_equal": true,
+      "checksum_dsp": 5163968,
+      "late_periods": 0,
+      "min_slack_frames": 173,
+      "event_overflow": false,
+      "tables_match_fixture": true
+    },
+    "ahead_off": {
+      "periods_submitted": 1409,
+      "parameter_events_sent": 51528,
+      "checksum_equal": true,
+      "checksum_dsp": 5163968,
+      "late_periods": 0,
+      "min_slack_frames": 98,
+      "event_overflow": false,
+      "tables_match_fixture": true
+    }
+  },
+  "dsp_bench": {
+    "program_words": 2284,
+    "cases": [
+      {
+        "scenario": "stress",
+        "bit_exact": true,
+        "cycles_per_frame": 263.1
+      },
+      {
+        "scenario": "timing",
+        "bit_exact": true,
+        "cycles_per_frame": 272.86
+      },
+      {
+        "scenario": "paths",
+        "bit_exact": true,
+        "cycles_per_frame": 213.22
+      },
+      {
+        "scenario": "phase",
+        "bit_exact": true,
+        "cycles_per_frame": 242.61
+      },
+      {
+        "scenario": "rhythm",
+        "bit_exact": true,
+        "cycles_per_frame": 237.9
+      }
+    ],
+    "v0.2.2_cycles_per_frame": {
+      "stress": 271.39,
+      "timing": 279.03,
+      "paths": 219.37,
+      "phase": 251.47,
+      "rhythm": 243.76
+    }
+  },
+  "streams": {
+    "stress": {
+      "late_periods": 0,
+      "min_slack_frames": 65,
+      "checksum_equal": true,
+      "checksum_dsp": 16028664
+    },
+    "rhythm": {
+      "late_periods": 0,
+      "min_slack_frames": 25,
+      "checksum_equal": true,
+      "checksum_dsp": 10041548
+    },
+    "stress-ahead": {
+      "late_periods": 0,
+      "min_slack_frames": 64,
+      "checksum_equal": true,
+      "checksum_dsp": 16028664
+    },
+    "rhythm-ahead": {
+      "late_periods": 0,
+      "min_slack_frames": 24,
+      "checksum_equal": true,
+      "checksum_dsp": 10041548
+    }
+  },
+  "not_repeated": [
+    "the four external songs of v0.2.2's record (the files are not on the build machine)",
+    "FreeMiNT, alone and beside a busy program",
+    "Control-C under EmuTOS and TOS 4.02"
+  ],
+  "not_established": [
+    "No audio captured or auditioned",
+    "No hardware run",
+    "Aggregate checksums do not prove equality of every sample; the practical model is not an exact chip oracle"
+  ]
+}
