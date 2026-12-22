@@ -97,7 +97,8 @@ def main():
                 merged.addfile(member, io.BytesIO(content))
     checksums = ''.join(f'{hashlib.sha256((output / n).read_bytes()).hexdigest()}  {n}\n'
                         for n in ('OPL2.ZIP', 'F030MID.TTP', 'F030MID.TOS', 'F030OPL2-SOURCE.tar.gz'))
-    (output / 'SHA256.TXT').write_text(checksums)
+    # As bytes: text mode on Windows would write CRLF, which sha256sum -c rejects.
+    (output / 'SHA256.TXT').write_bytes(checksums.encode('ascii'))
     print(f'Packaged {archive}: player SHA-256 {digest}, source {commit}')
 
 
