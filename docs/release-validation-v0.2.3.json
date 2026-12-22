@@ -2,9 +2,10 @@
   "date": "2026-12-22",
   "release_tag": "v0.2.3",
   "source_commit": "dffd48746581518159e98e63ac17682cdf1839ef",
-  "note": "Validation of the packaged v0.2.3 player, run before publication. The DSP kernel, its tables, the decoder and the table upload changed since v0.2.2; the player program (f030mid.cpp), the MIDI engine, the file reader and the instrument bank did not. The checksums differ from v0.2.2's because the sound does.",
+  "note": "Validation of the packaged v0.2.3 player, run before publication; published 2026-12-22 with assets byte-identical to the validated package. The DSP kernel, its tables, the decoder and the table upload changed since v0.2.2; the player program (f030mid.cpp), the MIDI engine, the file reader and the instrument bank did not. The checksums differ from v0.2.2's because the sound does.",
   "release_url": "https://github.com/AnimaInCorpore/F030OPL2/releases/tag/v0.2.3",
   "prerelease": true,
+  "published_at": "2026-12-22T16:56:37Z",
   "commands": [
     "make check",
     "make midi-release VERSION=v0.2.3",
@@ -146,5 +147,32 @@
     "No audio captured or auditioned",
     "No hardware run",
     "Aggregate checksums do not prove equality of every sample; the practical model is not an exact chip oracle"
+  ],
+  "assets": [
+    {
+      "digest": "sha256:1544f097a1b8ea4333ea4a772f18cdc085826ffd5c43c9fc05f51c4af84c806b",
+      "name": "F030MID.TOS",
+      "size": 198238
+    },
+    {
+      "digest": "sha256:1544f097a1b8ea4333ea4a772f18cdc085826ffd5c43c9fc05f51c4af84c806b",
+      "name": "F030MID.TTP",
+      "size": 198238
+    },
+    {
+      "digest": "sha256:d584018f44960010285c3e28f462f09e8263e461eaa9b45d67123419b10680ca",
+      "name": "F030OPL2-SOURCE.tar.gz",
+      "size": 217570
+    },
+    {
+      "digest": "sha256:af28408d4fa8371828a934e70432666aac5963821de85012c84e941a32e781c5",
+      "name": "OPL2.ZIP",
+      "size": 218673
+    },
+    {
+      "digest": "sha256:94f18c66adca892c643ba97084a5783dc25b83176c600295c1648dd5c04d02e1",
+      "name": "SHA256.TXT",
+      "size": 320
+    }
   ]
 }

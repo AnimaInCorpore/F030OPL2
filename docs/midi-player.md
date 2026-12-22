@@ -192,6 +192,12 @@ allocator, pitch calculation, reader and player are included here.
 
 ## Verification
 
+The published `v0.2.3` player (validated 2026-12-22), with [fast decays at their
+level](speed-quality.md#fast-decays-at-their-level-2026-12-22), passed the packaged-player
+gates, the DSP bench and streams in both modes and the vibrato worst case: checksums
+equal, no late period, least slack 265 frames for the demo with render-ahead, 117
+without and 271 for live input. The external songs, FreeMiNT and Control-C were not
+repeated with it; `f030mid.cpp`, the engine and the bank are those of `v0.2.2`.
 The published `v0.2.2` player (validated 2026-10-12) passed the packaged-player gates,
 the DSP bench and streams in both modes, the vibrato worst case, four external
 songs in both modes (with render-ahead none late), FreeMiNT against `v0.2.1`
@@ -202,11 +208,6 @@ checks and packaged-player gates on 2026-10-10 (`v0.1.0` on 2026-10-08): the dem
 Uploaded tables and DSP/host checksums matched, with no event overflow or late
 period. See [validation records](releases.md#validation-records) for source
 commits, exact results, earlier development checks and test limitations.
-
-The current source, with [fast decays at their
-level](speed-quality.md#fast-decays-at-their-level-2026-12-22), passes
-`midi-gate` in both modes and `midi-live-gate` (2026-12-22): checksums equal, no
-late period, least slack 265 frames with render-ahead, 117 without and 271 live.
 
 The following tables retain the earlier measurements for comparison.
 

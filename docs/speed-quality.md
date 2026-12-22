@@ -15,7 +15,7 @@ Contents, in the order the work was done, with where it stands:
 - the serial carrier stage at eight cycles a frame (done, bit exact).
 - the carrier loaders, the render cursors and the channel boundary's constants (done, bit exact).
 - the 68030 building a file's periods ahead, and its decoder's per-write cost (done, output identical).
-- fast decays at their level, with a shorter boundary pass (done, changes the sound; not in a release yet).
+- fast decays at their level, with a shorter boundary pass (done, changes the sound; in v0.2.3).
 
 The figures below are retained historical F030OPL2 measurements from the
 initial validation and 2026-10-05 optimization work, not fresh runs of the current checkout.

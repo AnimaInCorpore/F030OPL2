@@ -1,7 +1,8 @@
 # Releases, gate environment and validation
 
-[GitHub Releases](https://github.com/AnimaInCorpore/F030OPL2/releases/tag/v0.2.2)
-currently provides the `v0.2.2` prerelease from source commit `9989dc0`; the
+[GitHub Releases](https://github.com/AnimaInCorpore/F030OPL2/releases/tag/v0.2.3)
+currently provides the `v0.2.3` prerelease from source commit `dffd487`; the
+`v0.2.2` prerelease from `9989dc0`, the
 `v0.2.1` prerelease from `076214e`, the `v0.2.0` prerelease from `1171559` and the `v0.1.0` prerelease from `9dd60bd`
 stay published unchanged. `v0.2.0` adds the
 FreeMiNT DSP lock and clean stop on signals, dates the ZIP entries by the
@@ -33,12 +34,13 @@ external songs play without a late period (v0.2.1: 11 for Smoke on the Water,
 6 for Conga). The engine, decoder, DSP kernel and player changed; the stream
 protocol and the bank did not.
 
-Not released yet: since 2026-12-22 the source plays fast decays at their level,
-where all four releases are too loud (by 0.6 dB at decay rate 9, 15 dB at rate
-15; [measurements](speed-quality.md#fast-decays-at-their-level-2026-12-22)). The
-DSP kernel, its tables and the decoder changed, and the table upload grew by one
-block. F030MID built from that source passes the file and live gates; the
-external songs, FreeMiNT and Control-C checks were not repeated with it.
+`v0.2.3`, published 2026-12-22 from source commit `dffd487`: it plays fast decays at
+their level, where the four releases before it are too loud (by 0.6 dB at decay
+rate 9, 15 dB at rate 15, now 0.1 and 5;
+[measurements](speed-quality.md#fast-decays-at-their-level-2026-12-22)). The DSP
+kernel, its tables and the decoder changed, and the table upload grew by one block;
+the player program, the MIDI engine and the bank did not change. The external
+songs, FreeMiNT and Control-C checks were not repeated with it.
 
 ## Validation records
 
@@ -46,17 +48,19 @@ external songs, FreeMiNT and Control-C checks were not repeated with it.
 | --- | --- |
 | [validation.json](validation.json) | Initial 2026-10-05 baseline, before later stream optimizations; historical measurements are preserved. |
 | [current-validation.json](current-validation.json) | Development snapshot of `8961ed6` on 2026-10-08: host checks, five DSP bench cases, one-second stress/rhythm streams in both modes, and MIDI file/raw-live gates. The filename is retained for existing links; this is not the latest packaged release record. |
+| [release-validation-v0.2.3.json](release-validation-v0.2.3.json) | Published `v0.2.3` at `dffd487`, validated on 2026-12-22 before publication: packaged player, demo in both modes, raw-live input, DSP bench and stress/rhythm streams in both modes, and a vibrato worst case in both modes. |
 | [release-validation-v0.2.2.json](release-validation-v0.2.2.json) | Published `v0.2.2` at `9989dc0`, validated on 2026-10-12 before publication: packaged player, demo in both modes, raw-live input, DSP bench and stress/rhythm streams in both modes, a vibrato worst case in both modes, four external songs in both modes against `v0.2.1`, FreeMiNT against the published `v0.2.1` player, and Control-C under EmuTOS and TOS 4.02. |
 | [release-validation-v0.2.1.json](release-validation-v0.2.1.json) | Published `v0.2.1` at `076214e`, validated on 2026-10-10 before publication: packaged player, demo in both modes, raw-live input, a vibrato worst case in both modes, Control-C under EmuTOS and TOS 4.02, startup time, and four external songs in both modes against `v0.2.0` on the same files. |
 | [release-validation-v0.2.0.json](release-validation-v0.2.0.json) | Published `v0.2.0` at `1171559`, validated on 2026-10-10: packaged player, generated demo in both render-ahead modes, raw-live input, host checks, uploaded-asset digests, and FreeMiNT measurements on the identical binary. Tester reports are listed separately from validation. |
 | [release-validation.json](release-validation.json) | Published `v0.1.0` at `9dd60bd`, validated on 2026-10-08: packaged player, generated demo in both render-ahead modes, raw-live input, host checks and uploaded-asset digests. |
 | [speed-quality.md](speed-quality.md) and [midi-player.md](midi-player.md#verification) | Dated optimization baselines and external-song corpus results, retained separately from publication tests. |
 
-All four releases' demo rendered 990 periods with checksum 6,797,716 in each mode.
-Raw live input rendered 247 periods with checksum 7,781,472. Every uploaded
+The demo renders 990 periods in every release and mode, with checksum 6,797,716 up to
+`v0.2.2` and 16,207,380 in `v0.2.3`. Raw live input renders 247 periods, with
+checksum 7,781,472 up to `v0.2.2` and 1,000,852 in `v0.2.3`. Every uploaded
 table matched the fixture, no event overflow occurred and no period was late.
 All MIDI host checks passed (158 for `v0.1.0` and `v0.2.0`, 228 for `v0.2.1`,
-235 for `v0.2.2`);
+235 for `v0.2.2` and `v0.2.3`);
 practical-model host checks had zero failures. On four external songs (not
 shipped), `v0.2.1` had as many late periods as `v0.2.0` or fewer in each
 mode: with render-ahead on, none for Smooth and Chariots of Fire, 6 (before 7)
