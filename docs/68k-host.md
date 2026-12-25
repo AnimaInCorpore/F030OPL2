@@ -58,6 +58,25 @@ same two compared pictures as on the 2026-11-09 build; its hardware-test build
 (32 MHz) reports 589 periods, no protocol error, no late period. Not run above
 32 MHz, not run on a Falcon or a CT60.
 
+**Port to the v0.2.3 kernel, 2026-12-25.** v0.2.3 reordered the operator
+record, renumbered the envelope states and gave the envelope words 14 fraction
+bits; `opldec.s` now writes that layout. `oplhost.s` needed no change: the
+stream protocol is the same and the upload image carries its own block count.
+The layout constants in `opldec.s` have to match `opl-practical.h` of the same
+checkout, and so do `oplrt_image.i` and the upload image: a decoder and a kernel
+from different versions do not play together. `opldec-gate.py` finds a decoder
+that is out of step - before the port its first stream failed on both CPUs.
+
+Run on F030Arcade's Hatari 2.6.1-devel (2026-12-23 build), EmuTOS: 14 generated
+streams of up to 20,000 writes and one stream recorded from F030Comanche's
+attract mode (4,609 writes, 82.6 s, not in this repository) are identical to the
+C++ decoder on the 68030 and on the 68060. F030Comanche's 68060 image at 32 MHz
+shows the same two compared attract pictures as with the previous kernel; its
+hardware-test build reports 589 periods, no protocol error, no late period.
+45 s of recorded output against the previous kernel: the same RMS level
+(-20.2 dBFS), band levels correlated at 0.98. Not auditioned, not run on a
+Falcon or a CT60.
+
 ## Limits
 
 - OPL2 only (bank 0, nine channels); `opl_dec_write` ignores bank 1.

@@ -33,20 +33,23 @@ SC_RHYTHM       equ     $0030
 OP_TRIG         equ     1
 OP_TRIGSEEN     equ     2
 OP_FLAGS        equ     3
-OP_STATE        equ     4
-OP_ENV          equ     5
-OP_SL           equ     6
-OP_RATE_A       equ     7
-OP_RATE_D       equ     8
-OP_RATE_S       equ     9
-OP_RATE_R       equ     10
-OP_TLKSL        equ     11
-OP_INCBASE      equ     12
-OP_WFBASE       equ     14
+OP_SL           equ     4
+OP_STATE        equ     5
+OP_ENV          equ     6
+OP_TLKSL        equ     7
+OP_INCBASE      equ     8
+OP_WFBASE       equ     9
+OP_RATE_A       equ     10
+OP_RATE_D       equ     11
+OP_RATE_S       equ     12
+OP_RATE_R       equ     13
 OP_VIBDELTA     equ     19
 CH_CONN         equ     1
 CH_FBMUL        equ     2
 CH_ROUTE        equ     3
+
+ENV_SHIFT       equ     14                      ; kEnvShift: the envelope words' fraction bits
+STATE_RELEASE   equ     7                       ; kRelease
 
 SLOTS           equ     18
 CHANNELS        equ     9
@@ -119,13 +122,13 @@ opl_dec_begin
         move.b  #1,S_VIBSHIFT(a6)
         move.b  #1,S_WFGATE(a6)
         move.w  #1,S_FRESH(a6)
-        ; every operator: release, envelope 0x1ff << 12, the first waveform;
+        ; every operator: release, a silent envelope, the first waveform;
         ; the reset's writes of them go nowhere through the filter
         lea     S_SHOP(a6),a0
         moveq   #SLOTS-1,d1
 .ops
-        move.l  #3,OP_STATE*4(a0)
-        move.l  #$1ff<<12,OP_ENV*4(a0)
+        move.l  #STATE_RELEASE,OP_STATE*4(a0)
+        move.l  #$1ff<<ENV_SHIFT,OP_ENV*4(a0)
         move.l  #WAVE_BASE,OP_WFBASE*4(a0)
         lea     OP_STRIDE*4(a0),a0
         dbra    d1,.ops
@@ -669,6 +672,8 @@ update_envelope
         move.b  SL_TL(a0),d0
         lsl.l   #2,d0
         add.l   d0,d1
+        moveq   #ENV_SHIFT,d0
+        lsl.l   d0,d1
         moveq   #OP_TLKSL,d0
         bsr     emit_op
         ; ks = ksv >> ((ksr ^ 1) << 1)
@@ -727,8 +732,7 @@ update_slot
         bne.s   .sl
         moveq   #31,d1
 .sl
-        lsl.l   #4,d1
-        moveq   #12,d0
+        moveq   #4+ENV_SHIFT,d0
         lsl.l   d0,d1
         moveq   #OP_SL,d0
         bsr     emit_op
