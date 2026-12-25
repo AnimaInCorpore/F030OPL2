@@ -45,6 +45,19 @@ late period (the kernel's own counter), and a recording of the output plays
 the music and the mixed PCM. Not audited against the kernel's checksum for
 these payloads, not auditioned by the author, not run on a Falcon.
 
+**Kernel load on a fast CPU, 2026-12-25.** `opl_host_boot` sent the stage-two
+image with `Dsp_BlkUnpacked`, which tests the port before its first word only.
+On F030Arcade's Hatari 2.6.1-devel (2026-12-23 build, DSP at 32 MHz whatever the
+CPU clock) the load lost words on the 68060: at 32 MHz the DSP ran into illegal
+instructions, at 16 MHz the loader still waited for 463 words and the game hung,
+at 8 MHz the load went through. Builds before F030Arcade's 2026-12-17 Hatari pin
+ran the DSP at twice its speed at a 32 MHz CPU clock and hid it.
+`opl_host_boot` now tests the port before every word. F030Comanche's 68060
+image then reaches its attract flight at 8, 16 and 32 MHz, at 32 MHz with the
+same two compared pictures as on the 2026-11-09 build; its hardware-test build
+(32 MHz) reports 589 periods, no protocol error, no late period. Not run above
+32 MHz, not run on a Falcon or a CT60.
+
 ## Limits
 
 - OPL2 only (bank 0, nine channels); `opl_dec_write` ignores bank 1.

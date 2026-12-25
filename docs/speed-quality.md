@@ -470,9 +470,13 @@ Cycle figures are from the DSP56001 User's Manual (`F030SID/docs/DSP56001_um.pdf
 and a copy in F030MXDRV), in oscillator clocks; one instruction cycle (Icyc) is
 two clocks.
 
-- **`Dsp_BlkUnpacked` writes blind after its first word** (TOS 4.02). The uses
-  here are safe: the stage-two load into a tight loader loop, and one-word
-  transfers. A multi-word block to a kernel that reads between frames loses words.
+- **`Dsp_BlkUnpacked` writes blind after its first word** (TOS 4.02). One-word
+  transfers are safe. The stage-two load into the tight loader loop has held on
+  the 68030 at 16 MHz, not on a 68060: at 16 and at 32 MHz it overruns the DSP and
+  the load loses words, so `oplhost.s` tests the port before every word (2026-12-25,
+  [68k host](68k-host.md#verification)). `oplplay.s`, `oplrt.s` and `f030mid.cpp`
+  still load blind and are for the 68030. A multi-word block to a kernel that
+  reads between frames loses words on any CPU.
   `Dsp_BlkHandShake` tests the port before every word, three bytes a word.
 - **A host-port word costs the DSP at least 5 Icyc** when it is already waiting:
   `jclr #0,x:m_hsr,*` 6 clocks per test, `movep x:m_hrx,x:(r)+` 4 clocks.

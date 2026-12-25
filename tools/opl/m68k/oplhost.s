@@ -79,9 +79,16 @@ opl_host_boot
         tst.l   d0
         bmi     .unlock
         Dsp_ExecBoot dsp_bootstrap_image,#DSP_BOOT_WORDS,#DSP_ABILITY
-        clr.l   stage2_reply
-        Dsp_BlkUnpacked dsp_program_image,#DSP_STAGE2_TRANSFER_WORDS,stage2_reply,#1
-        cmpi.l  #DSP_STAGE2_REPLY_OK,stage2_reply
+        ; Dsp_BlkUnpacked tests the port before its first word only; a fast
+        ; CPU overruns the 32 MHz DSP's stage-2 loader. Test it every word.
+        lea     dsp_program_image,a0
+        move.w  #DSP_STAGE2_TRANSFER_WORDS-1,d7
+.stage2_word
+        move.l  (a0)+,d0
+        bsr     send
+        dbra    d7,.stage2_word
+        bsr     receive
+        cmpi.l  #DSP_STAGE2_REPLY_OK,d0
         bne     .unlock
         move.l  #CMD_PING,d0
         bsr     exchange
