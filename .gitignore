@@ -13,3 +13,6 @@ tools/opl/dsp/ioequ.inc
 tools/opl/dsp/OPLBOOT.ASM
 tools/opl/dsp/*_boot.i
 tools/opl/dsp/*_image.i
+
+# Local MIDI song collections (not redistributed)
+/midis.zip

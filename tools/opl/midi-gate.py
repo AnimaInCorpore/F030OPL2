@@ -130,7 +130,7 @@ def main():
         "gate": "F030MID.TOS on the emulated Falcon against the host MIDI engine and reference chip",
         "source_sha256": {name: source_sha256(HERE / name) for name in (
             "midi/f030mid.cpp", "midi/midi-opl.h", "midi/midi-file.h", "midi/period-stream.h",
-            "midi/opl-upload.h", "midi/gm-bank.h", "dsp/oplrt.asm")},
+            "midi/opl-upload.h", "midi/gm-bank.h", "midi/gm-bank-tuning.h", "dsp/oplrt.asm")},
         "midi": args.midi.name,
         "tables_match_fixture": tables_match,
         "render_ahead": args.ahead,
